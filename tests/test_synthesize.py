@@ -39,6 +39,35 @@ class TestRenderTranscript:
     def test_empty_is_unavailable_marker(self) -> None:
         assert render_transcript([]) == "(transcript unavailable)"
 
+    @pytest.mark.parametrize("metadata", [
+        {},
+        {"title": "Микрофон лектора"},
+        {"language": "rus"},
+        {"title": "Микрофон лектора", "language": "rus"},
+        {"title": "", "language": ""},
+    ])
+    def test_optional_source_metadata_preserves_stream_attribution(self, metadata: dict) -> None:
+        transcript = [
+            {"start": 65.0, "end": 66.0, "text": "Что означает эта метрика?",
+             "speaker": "Анна", "source": {"stream_index": 0}},
+            {"start": 65.0, "end": 67.0, "text": "Она оценивает качество.",
+             "speaker": "Рюмин", "source": {"stream_index": 3, **metadata}},
+        ]
+
+        question, answer = render_transcript(transcript).splitlines()
+
+        assert "source 0" in question and "source 3" not in question
+        assert "Анна" in question and transcript[0]["text"] in question
+        assert "source 3" in answer and "source 0" not in answer
+        assert "Рюмин" in answer and transcript[1]["text"] in answer
+        assert "[01:05]" in question and "[01:05]" in answer
+        for value in metadata.values():
+            if value:
+                assert value in answer
+                assert value not in question
+        assert "None" not in answer
+        assert '""' not in answer
+
     def test_track_title_cannot_inject_another_speaker_line(self) -> None:
         transcript = [{
             "start": 12.0, "end": 15.0, "text": "Советую проверить метрику.",

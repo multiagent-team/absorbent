@@ -264,6 +264,75 @@ def test_partial_track_cache_is_not_reused(media, backend, fake_whisper, fake_op
     assert len(calls(backend, fake_whisper, fake_openai)) == 2
 
 
+@pytest.mark.parametrize("segments", [
+    None,
+    [None],
+    [{"start": 0, "end": 1, "text": 42}],
+    [{"start": True, "end": 1, "text": "bad timestamp"}],
+    [{"start": 0, "end": float("nan"), "text": "bad timestamp"}],
+    [{"start": 0, "end": float("inf"), "text": "bad timestamp"}],
+    [{"start": 2, "end": 1, "text": "reversed timestamps"}],
+    [{"start": 0, "text": "missing timestamp"}],
+    [{"start": 0, "end": 1, "text": "bad speaker", "speaker": []}],
+])
+def test_invalid_cached_segments_are_retranscribed(media, backend, fake_whisper, fake_openai, tmp_path, segments):
+    media["run"](backend)
+    output = tmp_path / "transcript.json"
+    output.unlink()
+    cache_path, = (tmp_path / "stt-tracks").glob("*.json")
+    cached = json.loads(cache_path.read_text())
+    cached["segments"] = segments
+    cache_path.write_text(json.dumps(cached))
+
+    media["run"](backend)
+
+    assert len(calls(backend, fake_whisper, fake_openai)) == 2
+    assert media["extractions"] == [1, 1]
+    assert media["read"]()[0]["text"] == "same words"
+    repaired = json.loads(cache_path.read_text())
+    assert repaired["segments"][0]["text"] == "same words"
+    media["run"](backend)
+    assert len(calls(backend, fake_whisper, fake_openai)) == 2
+
+
+def test_invalid_backend_timestamps_are_not_cached_and_can_be_retried(
+    media, backend, fake_whisper, fake_openai, tmp_path,
+):
+    invalid = [{"start": 2, "end": 1, "text": "invalid interval"}]
+    fake_whisper["segments"] = invalid
+    fake_openai.audio.transcriptions.payload["segments"] = invalid
+    with pytest.raises(STTError):
+        media["run"](backend)
+    assert not (tmp_path / "transcript.json").exists()
+    assert not (tmp_path / "stt-cache.json").exists()
+    assert not (tmp_path / "language.txt").exists()
+    assert list((tmp_path / "stt-tracks").glob("*.json")) == []
+
+    valid = [{"start": 0, "end": 1, "text": "recovered"}]
+    fake_whisper["segments"] = valid
+    fake_openai.audio.transcriptions.payload["segments"] = valid
+    media["run"](backend)
+    assert media["read"]()[0]["text"] == "recovered"
+    assert len(calls(backend, fake_whisper, fake_openai)) == 2
+
+
+def test_disappeared_source_cannot_reuse_or_overwrite_valid_cache(
+    media, backend, fake_whisper, fake_openai, tmp_path,
+):
+    media["run"](backend)
+    paths = [tmp_path / "transcript.json", tmp_path / "stt-cache.json",
+             tmp_path / "language.txt", *sorted((tmp_path / "stt-tracks").glob("*.json"))]
+    before = {path: path.read_bytes() for path in paths}
+    media["source"].unlink()
+
+    with pytest.raises(STTError):
+        media["run"](backend)
+
+    assert {path: path.read_bytes() for path in paths} == before
+    assert media["extractions"] == [1]
+    assert len(calls(backend, fake_whisper, fake_openai)) == 1
+
+
 def test_force_repeats_all_selected_tracks(media, backend, fake_whisper, fake_openai):
     media["tracks"] = [audio_track(0), audio_track(1)]
     media["run"](backend, audio_tracks=[0, 1])
@@ -292,6 +361,21 @@ def test_voxtral_fallback_and_explicit_language(media, fake_openai):
     row = media["read"]()[0]
     assert (row["start"], row["end"], row["text"], row["speaker"]) == (0, 10, "text without segments", None)
     assert fake_openai.audio.transcriptions.calls[0]["extra_body"]["language"] == "ru"
+
+
+def test_voxtral_discards_blank_segments_and_caches_silence(media, fake_openai, tmp_path):
+    fake_openai.audio.transcriptions.payload = {"segments": [
+        {"text": " \t", "start": "invalid", "end": "invalid", "speaker_id": "empty"},
+        {"text": None},
+        {},
+    ]}
+    (tmp_path / "language.txt").write_text("old")
+    assert media["run"]("voxtral") is None
+    assert media["read"]() == []
+    assert not (tmp_path / "language.txt").exists()
+    media["run"]("voxtral")
+    assert len(fake_openai.audio.transcriptions.calls) == 1
+    assert media["extractions"] == [1]
 
 
 def test_voxtral_key_required(media, fake_openai, monkeypatch):
@@ -340,6 +424,46 @@ def test_disabled_whisper_progress_and_adapter_restoration(fake_whisper, monkeyp
     assert module.tqdm is original
 
 
+@pytest.mark.parametrize("frame_total", [None, 1000])
+def test_whisper_progress_without_duration_reports_frames_and_completes_known_total(
+    fake_whisper, monkeypatch, tmp_path, frame_total,
+):
+    import sys
+    from absorbent.transcribe import _whisper_progress
+
+    monkeypatch.setattr("absorbent.events._PROGRESS_INTERVAL_SECONDS", 0.0)
+    module = sys.modules["whisper.transcribe"]
+    with Journal(tmp_path / "events.jsonl"), stage("stt"):
+        with _whisper_progress():
+            with module.tqdm.tqdm(total=frame_total, disable=True) as progress:
+                progress.update(250)
+
+    rows = [json.loads(line) for line in (tmp_path / "events.jsonl").read_text().splitlines()]
+    progress = [row for row in rows if row["event"] == "stage_progress"]
+    assert [row["completed"] for row in progress] == (
+        [0, 2.5] if frame_total is None else [0, 2.5, 10]
+    )
+    assert all(row["unit"] == "seconds" for row in progress)
+    if frame_total is not None:
+        assert all(row["total"] == 10 for row in progress)
+
+
+def test_whisper_progress_caps_frame_overrun_at_track_duration(fake_whisper, monkeypatch, tmp_path):
+    import sys
+    from absorbent.transcribe import _whisper_progress
+
+    monkeypatch.setattr("absorbent.events._PROGRESS_INTERVAL_SECONDS", 0.0)
+    module = sys.modules["whisper.transcribe"]
+    with Journal(tmp_path / "events.jsonl"), stage("stt"):
+        with _whisper_progress(completed=5, total=20, duration=3):
+            with module.tqdm.tqdm(total=1000, disable=True) as progress:
+                progress.update(1000)
+    rows = [json.loads(line) for line in (tmp_path / "events.jsonl").read_text().splitlines()]
+    progress = [row for row in rows if row["event"] == "stage_progress"]
+    assert [row["completed"] for row in progress] == [5, 8]
+    assert all(row["total"] == 20 for row in progress)
+
+
 def test_extraction_maps_absolute_index_and_preserves_pts(monkeypatch, tmp_path):
     commands = []
     def run(command, **kwargs):
@@ -367,6 +491,22 @@ def test_media_command_errors_are_not_empty_success(monkeypatch, tmp_path):
                         subprocess.CompletedProcess(command, 0, stdout="NaN", stderr=""))
     with pytest.raises(STTError, match="длительность"):
         _audio_duration_seconds(tmp_path / "out")
+
+
+@pytest.mark.parametrize("command", ["extract", "duration"])
+def test_missing_media_executable_is_actionable_failure(monkeypatch, tmp_path, command):
+    from absorbent.transcribe import _audio_duration_seconds
+
+    monkeypatch.setenv("PATH", str(tmp_path / "no-executables"))
+    target = tmp_path / "audio.wav"
+    executable = "ffmpeg" if command == "extract" else "ffprobe"
+    with pytest.raises(STTError, match=executable) as error:
+        if command == "extract":
+            _extract_audio(tmp_path / "media.mkv", target, audio_track())
+        else:
+            _audio_duration_seconds(target)
+    assert isinstance(error.value.__cause__, FileNotFoundError)
+    assert not target.exists()
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="requires ffmpeg/ffprobe")

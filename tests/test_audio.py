@@ -57,6 +57,25 @@ def test_missing_timestamps_and_pts_fallback(probe, tmp_path):
     assert probe_audio_tracks(tmp_path / "media")[0].offset == 0
 
 
+@pytest.mark.parametrize("time_base", ["1/0", "1/N/A", "N/A/1000", "1/NaN", None, ""])
+def test_invalid_pts_time_base_falls_back_to_container_origin(probe, tmp_path, time_base):
+    probe({"format": {"start_time": "4.5"}, "streams": [
+        {"index": 2, "codec_type": "audio", "start_pts": "2000", "time_base": time_base},
+    ]})
+    item, = probe_audio_tracks(tmp_path / "media")
+    assert (item.start_time, item.offset) == (4.5, 0.0)
+
+
+@pytest.mark.parametrize("channels", [-1, True, "2", 1.5])
+def test_invalid_channel_count_rejects_probe_instead_of_returning_partial_tracks(probe, tmp_path, channels):
+    probe({"streams": [
+        {"index": 0, "codec_type": "audio", "channels": 1},
+        {"index": 2, "codec_type": "audio", "channels": channels},
+    ]})
+    with pytest.raises(AudioError):
+        probe_audio_tracks(tmp_path / "media")
+
+
 @pytest.mark.parametrize("data", [{}, {"streams": None}, {"streams": [
     {"index": "2", "codec_type": "audio"}]}, {"streams": [
     {"index": 1, "codec_type": "audio"}, {"index": 1, "codec_type": "audio"}]}])

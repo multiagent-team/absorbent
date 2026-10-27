@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import shutil
 import sys
+import wave
 from pathlib import Path
 
 import pytest
@@ -82,6 +85,26 @@ class TestParser:
                                           "--slides", "b.pptx"])
         assert args.slides == ["a.pdf", "b.pptx"]
 
+    @pytest.mark.parametrize(("raw", "expected"), [
+        ("0=Рюмин", (0, "Рюмин")),
+        ("02=  Анна Петрова  ", (2, "Анна Петрова")),
+        ("3=Группа A=B", (3, "Группа A=B")),
+    ])
+    def test_track_speaker_preserves_name_and_absolute_index(self, raw: str,
+                                                            expected: tuple[int, str]) -> None:
+        args = build_parser().parse_args(["lecture.mkv", f"--track-speaker={raw}"])
+        assert args.track_speaker == [expected]
+
+    @pytest.mark.parametrize("raw", [
+        "0", "=Анна", "-1=Анна", "1.5=Анна", "one=Анна", " 1=Анна", "1=", "1= \t",
+    ])
+    def test_invalid_track_speaker_is_usage_error(self, raw: str,
+                                                 capsys: pytest.CaptureFixture) -> None:
+        with pytest.raises(SystemExit) as exc:
+            build_parser().parse_args(["lecture.mkv", f"--track-speaker={raw}"])
+        assert exc.value.code == 2
+        assert "--track-speaker" in capsys.readouterr().err
+
     def test_bad_language_rejected(self) -> None:
         with pytest.raises(SystemExit):
             build_parser().parse_args(["in.mp4", "--language", "fr"])
@@ -96,7 +119,87 @@ class TestParser:
         assert exc.value.code == 2
 
 
+class TestListAudioTracks:
+    @pytest.mark.skipif(shutil.which("ffprobe") is None, reason="нужен ffprobe")
+    def test_real_wav_is_listed_without_configuration(self, tmp_path: Path,
+                                                     capsys: pytest.CaptureFixture) -> None:
+        audio_path = tmp_path / "лекция.wav"
+        with wave.open(str(audio_path), "wb") as audio:
+            audio.setparams((2, 2, 16000, 0, "NONE", "not compressed"))
+            audio.writeframes(b"\0\0\0\0" * 1600)
+
+        code = main([str(audio_path), "--list-audio-tracks",
+                     "--config", str(tmp_path / "missing-config.yaml")])
+
+        assert code == 0
+        captured = capsys.readouterr()
+        assert captured.err == ""
+        tracks = json.loads(captured.out)
+        assert len(tracks) == 1
+        assert tracks[0]["index"] == 0
+        assert tracks[0]["channels"] == 2
+        assert tracks[0]["start_time"] == pytest.approx(0)
+        assert tracks[0]["offset"] == pytest.approx(0)
+
+    @pytest.mark.parametrize("input_kind", ["omitted", "missing", "directory"])
+    def test_requires_one_existing_file(self, input_kind: str, tmp_path: Path,
+                                       capsys: pytest.CaptureFixture) -> None:
+        inputs = {
+            "omitted": [],
+            "missing": [str(tmp_path / "missing.wav")],
+            "directory": [str(tmp_path)],
+        }
+        code = main([*inputs[input_kind], "--list-audio-tracks",
+                     "--config", str(tmp_path / "missing-config.yaml")])
+
+        assert code == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "--list-audio-tracks" in captured.err
+        assert "missing-config.yaml" not in captured.err
+
+    @pytest.mark.skipif(shutil.which("ffprobe") is None, reason="нужен ffprobe")
+    def test_unreadable_media_reports_probe_failure(self, tmp_path: Path,
+                                                   capsys: pytest.CaptureFixture) -> None:
+        audio_path = tmp_path / "broken.wav"
+        audio_path.write_bytes(b"not an audio file")
+
+        code = main([str(audio_path), "--list-audio-tracks",
+                     "--config", str(tmp_path / "missing-config.yaml")])
+
+        assert code == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "ffprobe" in captured.err
+        assert audio_path.name in captured.err
+        assert "missing-config.yaml" not in captured.err
+
+
 class TestMain:
+    @pytest.mark.parametrize("second_name", ["Анна", "Борис"])
+    def test_duplicate_track_speaker_rejected_before_processing(self, second_name: str,
+                                                               tmp_path: Path,
+                                                               monkeypatch: pytest.MonkeyPatch,
+                                                               capsys: pytest.CaptureFixture) -> None:
+        video = tmp_path / "lecture.mkv"
+        video.write_bytes(b"media")
+        config = _write_config(tmp_path)
+        journal = tmp_path / "events.jsonl"
+
+        def unexpected_process(*args, **kwargs):
+            pytest.fail("Конвейер не должен запускаться при неоднозначной привязке.")
+
+        monkeypatch.setattr("absorbent.pipeline.process_file", unexpected_process)
+        code = main([str(video), "--config", str(config), "--audio-track", "0",
+                     "--track-speaker", "0=Анна", "--track-speaker", f"0={second_name}",
+                     "--journal", str(journal)])
+
+        assert code == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err
+        assert not journal.exists()
+
     def test_no_input_without_terminal_exits_2(self, monkeypatch: pytest.MonkeyPatch,
                                                capsys: pytest.CaptureFixture) -> None:
         """Без TTY мастер не запускается: ошибка и код 2 вместо зависания на вводе."""
