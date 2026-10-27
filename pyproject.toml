@@ -1,6 +1,6 @@
 [project]
 name = "absorbent"
-version = "0.4.1"
+version = "0.5.0"
 description = "Лекционное видео -> структурированный конспект в Markdown."
 readme = "README.md"
 license = "GPL-3.0-or-later"
