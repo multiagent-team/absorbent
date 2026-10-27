@@ -9,6 +9,7 @@ from prompt_toolkit.document import Document
 from prompt_toolkit.validation import ValidationError
 from prompt_toolkit.widgets import Button, CheckboxList, TextArea
 
+from absorbent.audio import AudioError, AudioTrack
 from absorbent.config import load_config
 from absorbent.wizard import (
     MANUAL_PATH,
@@ -237,6 +238,30 @@ class TestChooseSlides:
         assert _choose_slides(console, _media(tmp_path), tmp_path) is None
 
 
+@pytest.fixture
+def audio_probe(monkeypatch: pytest.MonkeyPatch) -> list[AudioTrack]:
+    """Фиктивные медиафайлы тестов явно имеют одну аудиодорожку."""
+    tracks = [AudioTrack(index=3, title="Название, не участник", language="ru",
+                         default=True, channels=1, start_time=0.0, offset=0.0)]
+    monkeypatch.setattr("absorbent.wizard.probe_audio_tracks", lambda path: tracks)
+    return tracks
+
+
+@pytest.fixture
+def multitrack_probe(audio_probe: list[AudioTrack]) -> list[AudioTrack]:
+    """Индексы потоков не обязаны идти подряд или начинаться с нуля."""
+    audio_probe[:] = [
+        AudioTrack(index=1, title="Лектор", language="ru", default=True, channels=2,
+                   start_time=0.0, offset=0.0),
+        AudioTrack(index=4, title="Борис", language=None, default=False, channels=1,
+                   start_time=5.0, offset=5.0),
+        AudioTrack(index=7, title=None, language="en", default=False, channels=2,
+                   start_time=0.0, offset=0.0),
+    ]
+    return audio_probe
+
+
+@pytest.mark.usefixtures("audio_probe")
 class TestRunWizard:
     @pytest.fixture
     def cfg(self):
@@ -265,6 +290,11 @@ class TestRunWizard:
         # Список моделей синтеза помечает дефолтную модель.
         values = console.questions_of("select")[2][3]
         assert (cfg.default_name("llm"), f"{cfg.default_name('llm')}  (по умолчанию)") in values
+        # Для обычного файла нет ни выбора дорожки, ни вопроса об имени.
+        assert len(console.questions_of("select_many")) == 1
+        assert console.questions_of("text") == []
+        assert [question[1] for question in console.questions_of("confirm")] == [
+            "Раскладка результата", "Дополнительные параметры", "Запуск"]
 
     def test_config_path_is_first_token(self, tmp_path: Path, cfg) -> None:
         input_path = _media(tmp_path)
@@ -305,8 +335,8 @@ class TestRunWizard:
                      "voxtral-transcribe-2", cfg.default_name("vision")],
             many=[[]],
             texts=["2", "10", "5", "300"],
-            # Не плоская, «дополнительно», --force, --skip-render, запуск.
-            confirms=[False, True, True, True, True],
+            # Не плоская, «дополнительно», без привязки, --force, --skip-render, запуск.
+            confirms=[False, True, False, True, True, True],
         )
         tokens = run_wizard(cfg, console=console, start_dir=tmp_path)
         assert tokens == [
@@ -337,7 +367,7 @@ class TestRunWizard:
                      cfg.default_name("stt"), cfg.default_name("vision")],
             many=[[]],
             texts=["1", "10", "5", "150"],
-            confirms=[True, True, False, False, True],
+            confirms=[True, True, False, False, False, True],
         )
         tokens = run_wizard(cfg, console=console, start_dir=tmp_path)
         assert tokens == ["--flat", "--output-language", "ru", "--language", "auto",
@@ -365,27 +395,27 @@ class TestRunWizard:
     def test_cancel_at_language(self, tmp_path: Path, cfg) -> None:
         console = ScriptedConsole(
             selects=[str(_media(tmp_path)), "ru", cfg.default_name("llm"), None], many=[[]],
-            confirms=[True, True])
+            confirms=[True, True, False])
         assert run_wizard(cfg, console=console, start_dir=tmp_path) is None
 
     def test_cancel_at_stt_model(self, tmp_path: Path, cfg) -> None:
         console = ScriptedConsole(
             selects=[str(_media(tmp_path)), "ru", cfg.default_name("llm"), "auto", None],
-            many=[[]], confirms=[True, True])
+            many=[[]], confirms=[True, True, False])
         assert run_wizard(cfg, console=console, start_dir=tmp_path) is None
 
     def test_cancel_at_vision_model(self, tmp_path: Path, cfg) -> None:
         console = ScriptedConsole(
             selects=[str(_media(tmp_path)), "ru", cfg.default_name("llm"), "auto",
                      cfg.default_name("stt"), None],
-            many=[[]], confirms=[True, True])
+            many=[[]], confirms=[True, True, False])
         assert run_wizard(cfg, console=console, start_dir=tmp_path) is None
 
     def test_cancel_at_number(self, tmp_path: Path, cfg) -> None:
         console = ScriptedConsole(
             selects=[str(_media(tmp_path)), "ru", cfg.default_name("llm"), "auto",
                      cfg.default_name("stt"), cfg.default_name("vision")],
-            many=[[]], texts=[None], confirms=[True, True])
+            many=[[]], texts=[None], confirms=[True, True, False])
         assert run_wizard(cfg, console=console, start_dir=tmp_path) is None
 
     def test_refusal_at_final_confirmation(self, tmp_path: Path, cfg,
@@ -434,6 +464,180 @@ class TestRunWizard:
         tokens = run_wizard(cfg)
         assert tokens is not None and tokens[-1] == str(input_path)
         assert (str(input_path), str(input_path)) in seen["values"]
+
+    def test_multitrack_selection_metadata_and_binding(
+            self, tmp_path: Path, cfg, multitrack_probe,
+            capsys: pytest.CaptureFixture) -> None:
+        input_path = _media(tmp_path)
+        console = ScriptedConsole(
+            selects=[str(input_path), "ru", cfg.default_name("llm")],
+            many=[["1", "4"], []], texts=["  Елена Орлова  ", "  "],
+            confirms=[True, False, True])
+        tokens = run_wizard(cfg, console=console, start_dir=tmp_path)
+        assert tokens == [
+            "--audio-track", "1", "--audio-track", "4",
+            "--track-speaker", "1=Елена Орлова",
+            "--flat", "--output-language", "ru", str(input_path)]
+        assert "'1=Елена Орлова'" in capsys.readouterr().out
+        assert console.questions[1][1] == "Аудиодорожки"
+        track_question = console.questions_of("select_many")[0]
+        assert track_question[4] == []  # Даже default-поток не выбран молча.
+        assert track_question[3] == [
+            ("1", "Поток #1 — Лектор; язык: ru; по умолчанию: да; каналов: 2"),
+            ("4", "Поток #4 — Борис; язык: не указан; по умолчанию: нет; каналов: 1"),
+            ("7", "Поток #7 — (без названия); язык: en; по умолчанию: нет; каналов: 2"),
+        ]
+        binding_questions = console.questions_of("text")
+        assert len(binding_questions) == 2
+        assert all(question[3] == "" for question in binding_questions)
+        assert "диаризация" in binding_questions[0][2]
+        assert "неизвестен" in binding_questions[0][2]
+        assert "на всей дорожке" in binding_questions[0][2]
+        assert "заменит всех" in binding_questions[0][2]
+
+    @pytest.mark.parametrize("invalid", [[], ["99"], ["1", "1"], ["invalid"]])
+    def test_multitrack_selection_rejects_invalid_and_retries(
+            self, tmp_path: Path, cfg, multitrack_probe, invalid) -> None:
+        input_path = _media(tmp_path)
+        console = ScriptedConsole(
+            selects=[str(input_path), "ru", cfg.default_name("llm")],
+            many=[invalid, ["4"], []], texts=[""],
+            confirms=[True, False, True])
+        tokens = run_wizard(cfg, console=console, start_dir=tmp_path)
+        assert tokens == ["--audio-track", "4", "--flat", "--output-language", "ru",
+                          str(input_path)]
+        assert len(console.messages) == 1
+        assert console.messages[0][0] == "Аудиодорожки"
+        assert len(console.questions_of("select_many")) == 3
+
+    def test_multitrack_blank_bindings_do_not_infer_speakers(
+            self, tmp_path: Path, cfg, multitrack_probe) -> None:
+        input_path = _media(tmp_path)
+        console = ScriptedConsole(
+            selects=[str(input_path), "ru", cfg.default_name("llm")],
+            many=[["1", "4"], []], texts=["", ""], confirms=[True, False, True])
+        tokens = run_wizard(cfg, console=console, start_dir=tmp_path)
+        assert tokens[:4] == ["--audio-track", "1", "--audio-track", "4"]
+        assert "--track-speaker" not in tokens
+        assert "Лектор" not in tokens and "Борис" not in tokens
+
+    def test_multitrack_repeats_speaker_flags(
+            self, tmp_path: Path, cfg, multitrack_probe) -> None:
+        input_path = _media(tmp_path)
+        console = ScriptedConsole(
+            selects=[str(input_path), "ru", cfg.default_name("llm")],
+            many=[["1", "4"], []], texts=["Анна", "Борис"], confirms=[True, False, True])
+        tokens = run_wizard(cfg, console=console, start_dir=tmp_path)
+        assert tokens[:8] == [
+            "--audio-track", "1", "--audio-track", "4",
+            "--track-speaker", "1=Анна", "--track-speaker", "4=Борис"]
+
+    @pytest.mark.parametrize("answer", [None, KeyboardInterrupt(), EOFError()])
+    def test_cancel_at_multitrack_selection(
+            self, tmp_path: Path, cfg, multitrack_probe, answer) -> None:
+        console = ScriptedConsole(selects=[str(_media(tmp_path))], many=[answer])
+        assert run_wizard(cfg, console=console, start_dir=tmp_path) is None
+        assert len(console.questions) == 2
+
+    @pytest.mark.parametrize("answer", [None, KeyboardInterrupt(), EOFError()])
+    def test_cancel_at_multitrack_binding(
+            self, tmp_path: Path, cfg, multitrack_probe, answer) -> None:
+        console = ScriptedConsole(selects=[str(_media(tmp_path))], many=[["1"]],
+                                  texts=[answer])
+        assert run_wizard(cfg, console=console, start_dir=tmp_path) is None
+        assert len(console.questions_of("select_many")) == 1
+
+    def test_probe_error_stops_before_later_dialogs(
+            self, tmp_path: Path, cfg, monkeypatch: pytest.MonkeyPatch) -> None:
+        def fail_probe(path):
+            raise AudioError("Не удалось прочитать дорожки")
+
+        monkeypatch.setattr("absorbent.wizard.probe_audio_tracks", fail_probe)
+        console = ScriptedConsole(selects=[str(_media(tmp_path))])
+        with pytest.raises(AudioError):
+            run_wizard(cfg, console=console, start_dir=tmp_path)
+        assert len(console.questions) == 1
+
+    @pytest.mark.parametrize("interrupt", [KeyboardInterrupt(), EOFError()])
+    def test_cancel_at_audio_error_message(
+            self, tmp_path: Path, cfg, monkeypatch, interrupt) -> None:
+        def fail_probe(path):
+            raise AudioError("unreadable media")
+        monkeypatch.setattr("absorbent.wizard.probe_audio_tracks", fail_probe)
+
+        class InterruptedConsole(ScriptedConsole):
+            def message(self, title, text):
+                raise interrupt
+
+        console = InterruptedConsole(selects=[str(_media(tmp_path))])
+        assert run_wizard(cfg, console=console, start_dir=tmp_path) is None
+
+
+    def test_video_without_audio_can_use_advanced_settings(
+            self, tmp_path: Path, cfg, audio_probe) -> None:
+        audio_probe.clear()
+        input_path = _media(tmp_path)
+        console = ScriptedConsole(
+            selects=[str(input_path), "ru", cfg.default_name("llm"), "auto",
+                     cfg.default_name("stt"), cfg.default_name("vision")],
+            many=[[]], texts=["1", "10", "5", "150"],
+            confirms=[True, True, False, False, True])
+        tokens = run_wizard(cfg, console=console, start_dir=tmp_path)
+        assert tokens is not None
+        assert "--track-speaker" not in tokens
+        assert not any(question[1] == "Имя участника"
+                       for question in console.questions_of("confirm"))
+
+    def test_single_track_optional_binding_in_advanced(
+            self, tmp_path: Path, cfg) -> None:
+        input_path = _media(tmp_path)
+        console = ScriptedConsole(
+            selects=[str(input_path), "ru", cfg.default_name("llm"), "auto",
+                     cfg.default_name("stt"), cfg.default_name("vision")],
+            many=[[]], texts=["Преподаватель", "1", "10", "5", "150"],
+            confirms=[True, True, True, False, False, True])
+        tokens = run_wizard(cfg, console=console, start_dir=tmp_path)
+        assert tokens == [
+            "--flat", "--output-language", "ru", "--track-speaker", "3=Преподаватель",
+            "--language", "auto", "--fps", "1.0", "--hash-threshold", "10",
+            "--min-scene-seconds", "5.0", "--slides-dpi", "150", str(input_path)]
+        assert len(console.questions_of("select_many")) == 1
+        assert console.questions_of("text")[0][3] == ""
+
+    def test_single_track_binding_can_be_left_blank(
+            self, tmp_path: Path, cfg) -> None:
+        input_path = _media(tmp_path)
+        console = ScriptedConsole(
+            selects=[str(input_path), "ru", cfg.default_name("llm"), "auto",
+                     cfg.default_name("stt"), cfg.default_name("vision")],
+            many=[[]], texts=["", "1", "10", "5", "150"],
+            confirms=[True, True, True, False, False, True])
+        tokens = run_wizard(cfg, console=console, start_dir=tmp_path)
+        assert tokens is not None
+        assert "--track-speaker" not in tokens and "--audio-track" not in tokens
+
+    def test_single_track_binding_cancel(
+            self, tmp_path: Path, cfg) -> None:
+        console = ScriptedConsole(
+            selects=[str(_media(tmp_path)), "ru", cfg.default_name("llm")],
+            many=[[]], texts=[None], confirms=[True, True, True])
+        assert run_wizard(cfg, console=console, start_dir=tmp_path) is None
+
+    def test_one_selected_of_multiple_is_not_prompted_twice_for_binding(
+            self, tmp_path: Path, cfg, multitrack_probe) -> None:
+        input_path = _media(tmp_path)
+        console = ScriptedConsole(
+            selects=[str(input_path), "ru", cfg.default_name("llm"), "auto",
+                     cfg.default_name("stt"), cfg.default_name("vision")],
+            many=[["4"], []], texts=["Борис", "1", "10", "5", "150"],
+            confirms=[True, True, False, False, True])
+        tokens = run_wizard(cfg, console=console, start_dir=tmp_path)
+        assert tokens[:4] == ["--audio-track", "4", "--track-speaker", "4=Борис"]
+        assert [question[1] for question in console.questions_of("text")].count(
+            "Участник аудиодорожки") == 1
+        assert "Имя участника" not in [
+            question[1] for question in console.questions_of("confirm")]
+
 
 
 class _Dialog:

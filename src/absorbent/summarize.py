@@ -25,6 +25,8 @@ SYSTEM_PROMPTS: dict[str, str] = {
         "дословные термины и фразы, произнесённые на другом языке, сохраняй как есть. Опирайся "
         "только на транскрипт и не додумывай того, чего в нём нет. Кратко: список, не длиннее "
         "600 слов, без вступления, без воды и без цитат из транскрипта. Верни только выжимку."
+        " Различай источники (source) и говорящих (speaker); сохраняй, кто задал вопрос, "
+        "кто ответил и кому принадлежат рекомендации. Название дорожки не является именем человека. "
     ),
     "en": (
         "You compile a concise summary of a lecture from its transcript. Input: the full "
@@ -36,6 +38,8 @@ SYSTEM_PROMPTS: dict[str, str] = {
         "transcript and do not invent what is not in it. Be concise: a list, no longer than 600 "
         "words, without an introduction, without filler and without quotes from the transcript. "
         "Return only the summary."
+        " Distinguish sources (source) from speakers (speaker); preserve who asked, answered "
+        "or gave a recommendation. A track title is not a person's name. "
     ),
 }
 

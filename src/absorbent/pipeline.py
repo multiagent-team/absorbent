@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from absorbent.audio import probe_audio_tracks, select_audio_tracks
 from absorbent.config import Config, ModelSpec, Provider, batch_size_for
 from absorbent.dedup import select_keyframes
 from absorbent.describe import describe_keyframes, describe_slides
@@ -61,7 +62,9 @@ def _may_describe_slides_early(stt_spec: ModelSpec, vision_provider: Provider) -
 
 
 def _run_stt_stage(stt_spec: ModelSpec, stt_provider: Provider, input_path: Path, language: str,
-                   transcript_path: Path, cache: Path, force: bool) -> str | None:
+                   transcript_path: Path, cache: Path, force: bool,
+                   audio_tracks: list[int] | None = None,
+                   track_speakers: dict[int, str] | None = None) -> str | None:
     """Распознать речь в отдельном потоке: этап журнала живёт вместе с потоком.
 
     Свой `stage('stt')` открывается внутри потока, поэтому длительность этапа в
@@ -70,7 +73,7 @@ def _run_stt_stage(stt_spec: ModelSpec, stt_provider: Provider, input_path: Path
     """
     with stage("stt"):
         return run_stt(stt_spec, stt_provider, input_path, language, transcript_path, cache,
-                       force=force)
+                       force=force, audio_tracks=audio_tracks, track_speakers=track_speakers)
 
 
 def process_file(input_path: Path, cfg: Config, args: argparse.Namespace) -> Path:
@@ -111,10 +114,10 @@ def process_file(input_path: Path, cfg: Config, args: argparse.Namespace) -> Pat
     доски». Автоподбор презентации по имени записи не делается: рядом с
     записью лежит PDF, собранный самим absorbent из предыдущего конспекта.
 
-    Этапы выбирает кэш, а не флаги: признак готового этапа — его артефакт
-    (transcript.json, keyframes.json, descriptions.json,
-    slide_descriptions.json, notes.md), и без `--force` такой этап не
-    пересобирается. Пересобрать один этап — удалить его артефакт; полный
+    Этапы выбирает кэш, а не флаги: готовность отмечают артефакты и подписи
+    источников. STT сверяет вход и выбор дорожек; обновлённый транскрипт
+    заставляет пересобрать выжимку, описания кадров и конспект по времени
+    изменения. Пересобрать один этап — удалить его артефакт; полный
     перезапуск даёт `--force`, он же нужен, если сменились настройки этапа
     (например, `--fps` или `--output-language`). Материалы принимаются по
     подписи источника в каталоге `slides/` (путь, размер, mtime и dpi),
@@ -128,6 +131,10 @@ def process_file(input_path: Path, cfg: Config, args: argparse.Namespace) -> Pat
     (для двуязычных лекций всегда 'auto'), второй явно задаёт язык промптов
     описания и синтеза (по умолчанию 'ru').
     """
+    audio_tracks = getattr(args, "audio_track", None)
+    track_speakers = getattr(args, "track_speakers", None)
+    # Проверить выбор до создания результатов и запуска любых платных этапов.
+    select_audio_tracks(probe_audio_tracks(input_path), audio_tracks, track_speakers)
     stem = input_path.stem
     flat = getattr(args, "flat", False)
     if args.output_dir:
@@ -181,7 +188,8 @@ def process_file(input_path: Path, cfg: Config, args: argparse.Namespace) -> Pat
     # растеризация материалов — секунды, поэтому они идут одновременно:
     # whisper работает в отдельном потоке, а главный поток готовит картинки.
     stt_future = start_in_thread(_run_stt_stage, stt_spec, stt_provider, input_path,
-                                 args.language, transcript_path, cache, args.force)
+                                 args.language, transcript_path, cache, args.force,
+                                 audio_tracks, track_speakers)
     print(f"[{stem}] извлечение кадров...")
     with stage("extract_frames") as status:
         video = has_video_stream(input_path)
@@ -228,6 +236,11 @@ def process_file(input_path: Path, cfg: Config, args: argparse.Namespace) -> Pat
     # описывать не по чему.
     stt_future.result()
     transcript = _load_json(transcript_path)
+    transcript_mtime = transcript_path.stat().st_mtime_ns
+    refresh_descriptions = (args.force or not descriptions_path.exists()
+                            or descriptions_path.stat().st_mtime_ns < transcript_mtime)
+    refresh_notes = (args.force or not notes_path.exists()
+                     or notes_path.stat().st_mtime_ns < transcript_mtime)
 
     summary = ""
     with stage("summarize") as status:
@@ -246,7 +259,7 @@ def process_file(input_path: Path, cfg: Config, args: argparse.Namespace) -> Pat
             print(f"[{stem}] описание {len(keyframes)} ключевых кадров...")
             descriptions = describe_keyframes(vision_spec, vision_provider, keyframes, transcript,
                                               images_dir, output_language, descriptions_path,
-                                              force=args.force, batch_size=vision_batch_size,
+                                              force=refresh_descriptions, batch_size=vision_batch_size,
                                               summary=summary)
         else:
             status.skip()
@@ -266,7 +279,7 @@ def process_file(input_path: Path, cfg: Config, args: argparse.Namespace) -> Pat
                                            {entry["image"] for entry in slides})
 
     with stage("synthesize") as status:
-        if notes_path.exists() and not args.force:
+        if not refresh_notes:
             status.skip()
             print(f"[{stem}] синтез пропущен: конспект уже есть (--force для пересборки)")
         else:

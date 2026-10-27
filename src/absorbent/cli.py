@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from contextlib import nullcontext
+from dataclasses import asdict
 from pathlib import Path
 
+from absorbent.audio import AudioError, probe_audio_tracks
 from absorbent.config import Config, ConfigError, load_config
 from absorbent.events import Journal, JournalError
 from absorbent.slides import SlidesError, resolve_slide_sources
@@ -14,7 +17,7 @@ from absorbent.version import version_string
 
 # Расширения, обрабатываемые при передаче директории на вход.
 MEDIA_EXTENSIONS: frozenset[str] = frozenset(
-    {".mp4", ".mkv", ".webm", ".avi", ".mov", ".mp3", ".wav", ".flac", ".ogg", ".m4a", ".opus"}
+    {".mp4", ".mkv", ".webm", ".avi", ".mov", ".mp3", ".wav", ".flac", ".ogg", ".m4a", ".mka", ".opus"}
 )
 
 
@@ -24,6 +27,14 @@ def _positive_int(raw: str) -> int:
     if value <= 0:
         raise argparse.ArgumentTypeError("предел должен быть положительным целым числом")
     return value
+
+
+def _track_speaker(raw: str) -> tuple[int, str]:
+    """Разобрать привязку абсолютного индекса дорожки к единственному участнику."""
+    index, separator, name = raw.partition("=")
+    if not separator or not index.isdecimal() or not name.strip():
+        raise argparse.ArgumentTypeError("нужна привязка INDEX=NAME с непустым именем")
+    return int(index), name.strip()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -41,6 +52,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--stt", metavar="NAME", help="модель распознавания речи (по умолчанию — из конфига)")
     parser.add_argument("--vision-model", metavar="NAME", help="модель описания кадров (по умолчанию — из конфига)")
     parser.add_argument("--llm-model", metavar="NAME", help="модель синтеза конспекта (по умолчанию — из конфига)")
+    parser.add_argument("--list-audio-tracks", action="store_true",
+                        help="показать аудиодорожки файла как JSON и выйти без распознавания")
+    parser.add_argument("--audio-track", type=int, action="append", metavar="INDEX",
+                        help="абсолютный индекс ffprobe; повторите для нескольких дорожек; "
+                             "при нескольких аудиодорожках выбор обязателен")
+    parser.add_argument("--track-speaker", type=_track_speaker, action="append",
+                        default=[], metavar="INDEX=NAME",
+                        help="на выбранной дорожке говорит только NAME; "
+                             "без привязки: Voxtral — диаризация, Whisper — говорящий неизвестен")
     parser.add_argument(
         "--language",
         choices=("ru", "en", "auto"),
@@ -142,6 +162,17 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    if args.list_audio_tracks:
+        try:
+            if args.input is None or not Path(args.input).is_file():
+                raise AudioError("для --list-audio-tracks нужен путь к одному медиафайлу")
+            print(json.dumps([asdict(track) for track in probe_audio_tracks(Path(args.input))],
+                             ensure_ascii=False, indent=2))
+            return 0
+        except AudioError as exc:
+            print(f"ошибка: {exc}", file=sys.stderr)
+            return 2
+
     try:
         cfg = load_config(args.config)
         _validate_models(cfg, args)
@@ -167,8 +198,11 @@ def main(argv: list[str] | None = None) -> int:
                 args.max_material_pages = initial_args.max_material_pages
             _validate_models(cfg, args)
         inputs = collect_inputs(args.input)
+        args.track_speakers = dict(args.track_speaker)
+        if len(args.track_speakers) != len(args.track_speaker):
+            raise AudioError("участник одной дорожки задан несколько раз")
         args.slides = resolve_slide_sources(args.slides)
-    except (ConfigError, SlidesError) as exc:
+    except (ConfigError, SlidesError, AudioError) as exc:
         print(f"ошибка: {exc}", file=sys.stderr)
         return 2
 

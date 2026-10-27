@@ -12,6 +12,7 @@ from absorbent.config import ModelSpec, Provider
 from absorbent.events import JournalError, api_call, report_progress, skip_stage
 from absorbent.parallel import run_batches
 from absorbent.slides import KIND_PHOTO, KIND_SLIDE
+from absorbent.synthesize import render_transcript
 
 # Окно транскрипта вокруг кадра, подаваемое модели (в обе стороны, секунды).
 TRANSCRIPT_WINDOW_SECONDS = 60
@@ -91,15 +92,9 @@ def _prompt_language(output_language: str) -> str:
 
 def _transcript_window(transcript: list[dict], seconds: float) -> str:
     """Фрагмент транскрипта в окне ±60 секунд вокруг кадра, строки [MM:SS] text."""
-    lines = []
-    for seg in transcript:
-        if abs(float(seg["start"]) - seconds) <= TRANSCRIPT_WINDOW_SECONDS:
-            mm = int(float(seg["start"]) // 60)
-            ss = int(float(seg["start"]) % 60)
-            lines.append(f"[{mm:02d}:{ss:02d}] {seg['text']}")
-    if not lines:
-        return "(no transcript near this frame)"
-    return "\n".join(lines)
+    nearby = [seg for seg in transcript
+              if abs(float(seg["start"]) - seconds) <= TRANSCRIPT_WINDOW_SECONDS]
+    return render_transcript(nearby) if nearby else "(no transcript near this frame)"
 
 
 def _data_url(image_path: Path) -> str:

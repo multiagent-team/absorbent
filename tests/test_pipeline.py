@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from absorbent.audio import AudioError, AudioTrack
 from absorbent.config import ModelSpec, Provider, load_config
 from absorbent.pipeline import (_load_json, _local_provider, _may_describe_slides_early,
                                 process_file)
@@ -53,8 +54,11 @@ def fake_stages(monkeypatch: pytest.MonkeyPatch) -> dict:
         (images_dir / "frame_00_00_00.jpg").write_bytes(b"jpeg")
         return [{"image": "frame_00_00_00.jpg", "seconds": 0.0, "timestamp": "00:00:00"}]
 
-    def _run_stt(spec, provider, input_path, language, out_json, work_dir, force=False):
+    def _run_stt(spec, provider, input_path, language, out_json, work_dir, force=False,
+                 **kwargs):
         state["calls"].append(f"stt:{language}")
+        if out_json.exists() and not force:
+            return "ru"
         out_json.write_text(json.dumps([{"start": 0.0, "end": 1.0, "text": "привет",
                                          "speaker": None}]), encoding="utf-8")
         work_dir.mkdir(parents=True, exist_ok=True)
@@ -126,6 +130,8 @@ def fake_stages(monkeypatch: pytest.MonkeyPatch) -> dict:
         return state.get("video", True)
 
     monkeypatch.setattr(pipeline_module, "has_video_stream", _has_video)
+    monkeypatch.setattr(pipeline_module, "probe_audio_tracks", lambda path: state.get(
+        "audio_tracks", [AudioTrack(0, None, None, True, 2, 0.0, 0.0)]))
     monkeypatch.setattr(pipeline_module, "extract_frames", _extract)
     monkeypatch.setattr(pipeline_module, "select_keyframes", _select)
     monkeypatch.setattr(pipeline_module, "run_stt", _run_stt)
@@ -633,7 +639,8 @@ vision:
                                             capsys: pytest.CaptureFixture) -> None:
         """Без речи выжимка не выпрашивается: модель не вызывается вовсе."""
 
-        def _empty_stt(spec, provider, input_path, language, out_json, work_dir, force=False):
+        def _empty_stt(spec, provider, input_path, language, out_json, work_dir, force=False,
+                       **kwargs):
             fake_stages["calls"].append(f"stt:{language}")
             out_json.write_text("[]", encoding="utf-8")
             work_dir.mkdir(parents=True, exist_ok=True)
@@ -650,7 +657,8 @@ vision:
         """Ошибка распознавания всплывает после подготовки кадров и роняет прогон."""
         from absorbent.transcribe import STTError
 
-        def _failing_stt(spec, provider, input_path, language, out_json, work_dir, force=False):
+        def _failing_stt(spec, provider, input_path, language, out_json, work_dir, force=False,
+                         **kwargs):
             fake_stages["calls"].append(f"stt:{language}")
             raise STTError("модель распознавания недоступна")
 
@@ -662,3 +670,16 @@ vision:
         assert "select:10:5.0" in fake_stages["calls"]
         assert not any(call.startswith(("describe", "summarize", "synthesize"))
                        for call in fake_stages["calls"])
+
+
+def test_multitrack_selection_required_before_processing(tmp_path, cfg, fake_stages,
+                                                       args_namespace):
+    fake_stages["audio_tracks"] = [
+        AudioTrack(1, "Собеседник", "rus", True, 2, 0.0, 0.0),
+        AudioTrack(2, "Микрофон", "rus", False, 1, 0.0, 0.0),
+    ]
+    source = _input(tmp_path)
+    with pytest.raises(AudioError):
+        process_file(source, cfg, args_namespace)
+    assert not source.with_suffix("").exists()
+    assert fake_stages["calls"] == []

@@ -36,6 +36,7 @@ from prompt_toolkit.widgets import (
     ValidationToolbar,
 )
 
+from absorbent.audio import AudioError, AudioTrack, probe_audio_tracks, select_audio_tracks
 from absorbent.cli import MEDIA_EXTENSIONS
 from absorbent.config import Config
 from absorbent.slides import MATERIAL_EXTENSIONS, SlidesError, resolve_slide_sources
@@ -339,6 +340,66 @@ def _choose_input(console: Console, start_dir: Path) -> Path | None:
             return Path(choice)
 
 
+def _audio_track_label(track: AudioTrack) -> str:
+    """Метаданные дорожки — не имя участника записи."""
+    return (f"Поток #{track.index} — {track.title or '(без названия)'}; "
+            f"язык: {track.language or 'не указан'}; "
+            f"по умолчанию: {'да' if track.default else 'нет'}; каналов: {track.channels}")
+
+
+def _bind_track_speakers(console: Console, tracks: list[AudioTrack],
+                         tokens: list[str]) -> bool:
+    """Необязательное утверждение пользователя: на всей дорожке один участник."""
+    speakers: dict[int, str] = {}
+    for track in tracks:
+        name = console.text(
+            "Участник аудиодорожки",
+            f"{_audio_track_label(track)}\n"
+            "Пусто — диаризация распознавателя; если она недоступна, участник неизвестен.\n"
+            "Введите имя, только если на всей дорожке говорит один участник: "
+            "оно заменит всех распознанных говорящих этой дорожки.")
+        if name is None:
+            return False
+        if name.strip():
+            speakers[track.index] = name.strip()
+    select_audio_tracks(tracks, [track.index for track in tracks], speakers)
+    for index, name in speakers.items():
+        tokens += ["--track-speaker", f"{index}={name}"]
+    return True
+
+
+def _choose_audio(console: Console, input_path: Path,
+                  tokens: list[str]) -> tuple[list[AudioTrack], bool] | None:
+    """Вернуть выбранные дорожки и признак автоматического одиночного выбора."""
+    tracks = probe_audio_tracks(input_path)
+    if len(tracks) <= 1:
+        return select_audio_tracks(tracks), len(tracks) == 1
+    values = [(str(track.index), _audio_track_label(track)) for track in tracks]
+    while True:
+        chosen = console.select_many(
+            "Аудиодорожки",
+            f"В «{input_path.name}» несколько аудиодорожек.\n"
+            "Отметьте хотя бы одну для независимого распознавания. "
+            "Номера — абсолютные индексы потоков файла, не номера аудиодорожек.\n"
+            "Название дорожки не задаёт имя говорящего.",
+            values)
+        if chosen is None:
+            return None
+        if not chosen:
+            console.message("Аудиодорожки", "Выберите хотя бы одну аудиодорожку.")
+            continue
+        try:
+            selected = select_audio_tracks(tracks, [int(value) for value in chosen])
+        except (AudioError, ValueError) as exc:
+            console.message("Аудиодорожки", str(exc))
+            continue
+        for track in selected:
+            tokens += ["--audio-track", str(track.index)]
+        if not _bind_track_speakers(console, selected, tokens):
+            return None
+        return selected, False
+
+
 def _choose_slides(console: Console, input_path: Path, start_dir: Path) -> list[Path] | None:
     """Выбрать материалы к лекции: отметки в списке, другой каталог или ручной путь.
 
@@ -457,6 +518,10 @@ def run_wizard(cfg: Config, config_path: str | None = None, console: Console | N
         input_path = _choose_input(console, start_dir)
         if input_path is None:
             return None
+        audio_choice = _choose_audio(console, input_path, tokens)
+        if audio_choice is None:
+            return None
+        audio_tracks, automatic_audio = audio_choice
         slides = _choose_slides(console, input_path, start_dir)
         if slides is None:
             return None
@@ -478,10 +543,27 @@ def run_wizard(cfg: Config, config_path: str | None = None, console: Console | N
         tokens += ["--output-language", output_language]
         if not _essentials(console, cfg, tokens):
             return None
-        if console.confirm("Дополнительные параметры",
-                           "Настроить fps, пороги, языки и модели распознавания/описания, "
-                           "--force и --skip-render?", default=False) and not _advanced(console, cfg, tokens):
+        if console.confirm(
+                "Дополнительные параметры",
+                "Настроить " + ("участника единственной аудиодорожки, " if automatic_audio else "")
+                + "fps, пороги, языки и модели распознавания/описания, --force и --skip-render?",
+                default=False):
+            if automatic_audio and console.confirm(
+                    "Имя участника",
+                    "Привязать единственную аудиодорожку к одному участнику?\n"
+                    "Только если он один говорит на всей дорожке. "
+                    "«Нет» — диаризация распознавателя или неизвестный участник.",
+                    default=False):
+                if not _bind_track_speakers(console, audio_tracks, tokens):
+                    return None
+            if not _advanced(console, cfg, tokens):
+                return None
+    except AudioError as exc:
+        try:
+            console.message("Ошибка аудиодорожек", str(exc))
+        except (KeyboardInterrupt, EOFError):
             return None
+        raise
     except (KeyboardInterrupt, EOFError):
         return None
 

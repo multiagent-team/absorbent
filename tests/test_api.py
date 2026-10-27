@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import wave
 from pathlib import Path
 
 import httpx2
@@ -244,18 +246,22 @@ def test_fatal_vision_journal_failure_is_not_cached(tmp_path: Path, transport_fa
     assert _rows(path, "stage_end")[0]["status"] == "error"
 
 
-def test_voxtral_audio_usage_and_context(tmp_path: Path, transport_factory, monkeypatch) -> None:
+@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
+                    reason="нужны ffmpeg и ffprobe для подготовки аудио")
+def test_voxtral_audio_usage_and_context(tmp_path: Path, transport_factory) -> None:
     def handle(request):
         return httpx2.Response(200, json={"text": "речь", "segments": [], "language": "ru",
                                         "usage": {"prompt_audio_seconds": 2.5, "total_tokens": 12}})
 
     transport_factory(handle)
-    monkeypatch.setattr("absorbent.transcribe._extract_audio", lambda source, target: target.write_bytes(b"wav"))
-    monkeypatch.setattr("absorbent.transcribe._audio_duration_seconds", lambda source: 2.5)
+    source = tmp_path / "lecture.wav"
+    with wave.open(str(source), "wb") as audio:
+        audio.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        audio.writeframes(b"\0\0" * 40000)
     path = tmp_path / "events.jsonl"
     with Journal(path), stage("stt"):
         assert run_stt(ModelSpec(name="audio", backend="voxtral", model="voxtral"), PROVIDER,
-                       tmp_path / "lecture.wav", "auto", tmp_path / "transcript.json", tmp_path) == "ru"
+                       source, "auto", tmp_path / "transcript.json", tmp_path) == "ru"
     end = _rows(path, "api_request_end")[0]
     assert end["stage"] == "stt" and end["model"] == "voxtral"
     assert end["usage"]["prompt_audio_seconds"] == 2.5
@@ -283,16 +289,16 @@ def test_instrumented_client_without_active_sink_preserves_response() -> None:
             client.get("https://example.test")
 
 
-@pytest.mark.parametrize("kind", ["keyframes", "slides", "stt"])
+@pytest.mark.parametrize("kind", ["keyframes", "slides"])
 def test_cached_model_stages_skip_without_http(tmp_path: Path, transport_factory, kind: str) -> None:
     calls = []
     transport_factory(lambda request: calls.append(request))
     out = tmp_path / "cached.json"
-    out.write_text(json.dumps([] if kind == "stt" else {
+    out.write_text(json.dumps({
         "image.jpg": {"timestamp": "00:00:00", "description": "cached", "page": 1, "source": "material.pdf"}}),
         encoding="utf-8")
     path = tmp_path / "events.jsonl"
-    stage_name = "stt" if kind == "stt" else "describe_" + kind
+    stage_name = "describe_" + kind
     with Journal(path), stage(stage_name):
         if kind == "keyframes":
             result = describe_keyframes(SPEC, PROVIDER, [{"image": "image.jpg", "seconds": 0, "timestamp": "00:00:00"}],
@@ -302,9 +308,6 @@ def test_cached_model_stages_skip_without_http(tmp_path: Path, transport_factory
             result = describe_slides(SPEC, PROVIDER, [{"image": "image.jpg", "page": 1, "source": "material.pdf"}],
                                     tmp_path, "ru", out)
             assert result["image.jpg"]["description"] == "cached"
-        else:
-            assert run_stt(ModelSpec(name="whisper", backend="whisper"), PROVIDER, tmp_path / "lecture.wav",
-                           "auto", out, tmp_path) is None
     assert calls == []
     assert _rows(path, "stage_end")[0]["status"] == "skipped"
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from absorbent.api import create_client
@@ -16,6 +17,9 @@ SYSTEM_PROMPTS: dict[str, str] = {
         "на лекции действительно было; список ключевых кадров (имя файла, таймкод, описание); "
         "дополнительные материалы — страницы презентации лектора (метка «слайд N») и "
         "фотографии доски, снятые на лекции. "
+        "Метки source обозначают аудиодорожки, а метки speaker — говорящих. Название "
+        "дорожки не доказывает личность говорящего. Сохраняй атрибуцию вопросов, ответов, "
+        "замечаний и рекомендаций: не приписывай слова одного участника другому. "
         "Пиши весь конспект на русском языке, но дословные фразы и термины из транскрипта, "
         "произнесённые на другом языке (например, английском), сохраняй как есть, не переводя. "
         "Составь полный Markdown: заголовок, разделы, таблицы где уместно, формулы в LaTeX "
@@ -40,6 +44,9 @@ SYSTEM_PROMPTS: dict[str, str] = {
         "actually happened in the lecture; a list of keyframes (filename, timestamp, "
         "description); and supplementary material — the lecturer's presentation pages "
         "(labelled 'slide N') and photos of the board taken during the lecture. "
+        "Source labels identify audio streams; speaker labels identify speakers. A stream "
+        "title does not establish speaker identity. Preserve attribution of questions, answers, "
+        "comments and recommendations; do not assign one participant's words to another. "
         "Write the whole summary in English, but keep verbatim phrases and terms from the "
         "transcript spoken in another language (e.g. Russian) as they are, without translating. "
         "Produce complete Markdown: title, sections, tables where useful, LaTeX formulas "
@@ -88,7 +95,18 @@ def render_transcript(transcript: list[dict]) -> str:
         ss = int(float(seg["start"]) % 60)
         text = seg["text"]
         speaker = seg.get("speaker")
-        prefix = f"[{speaker}] " if speaker else ""
+        labels = []
+        source = seg.get("source")
+        if source is not None:
+            label = f"source {source['stream_index']}"
+            if source.get("title"):
+                label += ": " + json.dumps(source["title"], ensure_ascii=False)
+            if source.get("language"):
+                label += "; language=" + json.dumps(source["language"], ensure_ascii=False)
+            labels.append(f"[{label}]")
+        if speaker:
+            labels.append(f"[speaker: {speaker}]")
+        prefix = " ".join(labels) + " " if labels else ""
         lines.append(f"[{mm:02d}:{ss:02d}] {prefix}{text}")
     return "\n".join(lines)
 

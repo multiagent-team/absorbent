@@ -72,7 +72,10 @@ def offline_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args_names
     video = _build_video(tmp_path)
     out_dir = tmp_path / "out"
 
-    def _fake_stt(spec, provider, input_path, language, out_json, work_dir, force=False):
+    def _fake_stt(spec, provider, input_path, language, out_json, work_dir, force=False,
+                  **kwargs):
+        if out_json.exists() and not force:
+            return "ru"
         segments = [
             {"start": 0.0, "end": 2.0, "text": "Введение в тему", "speaker": None},
             {"start": 5.5, "end": 7.0, "text": "Теперь формулы", "speaker": None},
