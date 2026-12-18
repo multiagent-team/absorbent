@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from absorbent.config import (
-    CONFIG_CANDIDATES,
     DEFAULT_BATCH_SIZE,
     Config,
     ConfigError,
@@ -51,28 +50,33 @@ class TestLoadConfig:
         with pytest.raises(ConfigError, match="не найден"):
             load_config(str(tmp_path / "nope.yaml"))
 
-    def test_search_first_candidate(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        first = tmp_path / "c1.yaml"
-        first.write_text("providers: {}\n", encoding="utf-8")
-        monkeypatch.setattr("absorbent.config.CONFIG_CANDIDATES", (str(first), str(tmp_path / "c2.yaml")))
-        cfg = load_config(None)
-        assert cfg.providers == {}
+    def test_search_order(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+        user = tmp_path / "xdg/absorbent/config.yaml"
+        user.parent.mkdir(parents=True)
+        user.write_text("providers: {user: {}}")
+        assert "user" in load_config(None).providers
+        (tmp_path / "config.yaml").write_text("providers: {local: {}}")
+        assert "local" in load_config(None).providers
+        assert "user" in load_config(str(user)).providers
 
-    def test_search_falls_through_to_second(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        first = tmp_path / "c1.yaml"
-        second = tmp_path / "c2.yaml"
-        second.write_text("providers: {x: {base_url: u}}\n", encoding="utf-8")
-        monkeypatch.setattr("absorbent.config.CONFIG_CANDIDATES", (str(first), str(second)))
-        cfg = load_config(None)
-        assert "x" in cfg.providers
-
-    def test_no_candidate_lists_paths(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        paths = (str(tmp_path / "a.yaml"), str(tmp_path / "b.yaml"))
-        monkeypatch.setattr("absorbent.config.CONFIG_CANDIDATES", paths)
+    @pytest.mark.parametrize("value", [None, "", "relative"])
+    def test_xdg_fallback(self, tmp_path, monkeypatch, value):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        if value is None:
+            monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+        else:
+            monkeypatch.setenv("XDG_CONFIG_HOME", value)
+        user = tmp_path / ".config/absorbent/config.yaml"
         with pytest.raises(ConfigError) as err:
             load_config(None)
-        assert str(tmp_path / "a.yaml") in str(err.value)
-        assert str(tmp_path / "b.yaml") in str(err.value)
+        assert str(user) in str(err.value)
+        user.parent.mkdir(parents=True)
+        user.write_text("providers: {home: {}}")
+        assert "home" in load_config(None).providers
 
     def test_non_dict_yaml(self, tmp_path: Path) -> None:
         path = tmp_path / "config.yaml"
@@ -91,11 +95,6 @@ class TestLoadConfig:
         path.write_text("llm:\n  bad: 42\n", encoding="utf-8")
         with pytest.raises(ConfigError, match="словарём"):
             load_config(str(path))
-
-    def test_default_candidates_are_sane(self) -> None:
-        # Штатный порядок поиска: явный файл в cwd, затем ~/.config/absorbent.
-        assert CONFIG_CANDIDATES[0] == "./config.yaml"
-        assert CONFIG_CANDIDATES[1] == "~/.config/absorbent/config.yaml"
 
 
 class TestResolve:

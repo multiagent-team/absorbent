@@ -43,7 +43,7 @@ uv run absorbent
 Если указать файл или каталог, Absorbent сразу начнёт обработку.
 В примерах ниже замените `absorbent` на `uv run absorbent`, если запускаете программу из репозитория.
 Чтобы пользоваться командой `absorbent` из других каталогов, выполните `uv tool install .`.
-Скопируйте [config.yaml](config.yaml) в `~/.config/absorbent/` или укажите путь через `--config`.
+Укажите путь к [config.yaml](config.yaml) через `--config` или положите файл в [каталог настроек](#смена-моделей).
 
 ## Запись и материалы
 
@@ -104,7 +104,9 @@ absorbent lecture.mp4 --min-scene-seconds 2 --force
 
 ## Смена моделей
 
-Absorbent ищет настройки сначала по пути `--config`, затем в `./config.yaml`, потом в `~/.config/absorbent/config.yaml`.
+Если вы указали `--config`, Absorbent читает только этот файл.
+Иначе программа ищет `config.yaml` в текущем каталоге, затем в `$XDG_CONFIG_HOME/absorbent/`.
+Если `XDG_CONFIG_HOME` не задана, пуста или содержит относительный путь, программа использует `~/.config/absorbent/`.
 В [config.yaml](config.yaml) перечислены доступные модели и имена переменных с ключами API.
 
 - `--stt voxtral-transcribe-2` отправляет аудио в Mistral вместо локального распознавания. Нужен `MISTRAL_API_KEY`.

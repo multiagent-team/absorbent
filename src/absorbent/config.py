@@ -8,11 +8,13 @@ from pathlib import Path
 
 import yaml
 
-# Порядок поиска конфигурации, если не задан явный путь через --config.
-CONFIG_CANDIDATES: tuple[str, ...] = (
-    "./config.yaml",
-    "~/.config/absorbent/config.yaml",
-)
+
+def _config_candidates() -> tuple[Path, Path]:
+    """Относительный XDG_CONFIG_HOME стандарт предписывает игнорировать."""
+    directory = Path(os.environ.get("XDG_CONFIG_HOME", ""))
+    if not directory.is_absolute():
+        directory = Path.home() / ".config"
+    return Path("config.yaml"), directory / "absorbent" / "config.yaml"
 
 
 class ConfigError(Exception):
@@ -157,15 +159,10 @@ def load_config(path: str | None) -> Config:
         if not chosen.is_file():
             raise ConfigError(f"файл конфигурации не найден: {path}")
     else:
-        for candidate in CONFIG_CANDIDATES:
-            expanded = Path(candidate).expanduser()
-            if expanded.is_file():
-                chosen = expanded
-                break
-    if chosen is None:
-        raise ConfigError(
-            "конфигурация не найдена; искал: " + ", ".join(str(Path(c).expanduser()) for c in CONFIG_CANDIDATES)
-        )
+        candidates = _config_candidates()
+        chosen = next((p for p in candidates if p.is_file()), None)
+        if chosen is None:
+            raise ConfigError("конфигурация не найдена; искал: " + ", ".join(map(str, candidates)))
     with open(chosen, encoding="utf-8") as handle:
         raw = yaml.safe_load(handle) or {}
     if not isinstance(raw, dict):
