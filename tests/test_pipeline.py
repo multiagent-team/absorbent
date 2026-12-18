@@ -10,7 +10,9 @@ from pathlib import Path
 import pytest
 
 from absorbent.audio import AudioError, AudioTrack
-from absorbent.config import ModelSpec, Provider, load_config
+from absorbent.cli import main
+from absorbent.config import ConfigError, ModelSpec, Provider, load_config
+from absorbent.slides import SlidesError, prepare_slides
 from absorbent.pipeline import (_load_json, _local_provider, _may_describe_slides_early,
                                 process_file)
 
@@ -114,7 +116,7 @@ def fake_stages(monkeypatch: pytest.MonkeyPatch) -> dict:
         out_md.write_text("# Конспект\n", encoding="utf-8")
         return out_md
 
-    def _render(notes_md, out_html=None, out_pdf=None, lang=None):
+    def _render(notes_md, out_html=None, out_pdf=None, lang=None, *, format_markdown=True):
         state["calls"].append("render")
         state["render_paths"] = (out_html, out_pdf)
         state["render_lang"] = lang
@@ -422,13 +424,16 @@ class TestSlides:
                                                             capsys: pytest.CaptureFixture) -> None:
         """Материалы прошлого прогона не всплывают, если слайды не переданы."""
         fake_stages["video"] = False
-        cache = tmp_path / "lecture" / ".absorbent"
-        cache.mkdir(parents=True)
+        source = _input(tmp_path, "lecture.mp3")
+        notes = process_file(source, cfg, args_namespace)
+        notes.unlink()
+        cache = notes.parent / ".absorbent"
         (cache / "slide_descriptions.json").write_text(
             json.dumps({"slide_001.png": {"page": 1, "source": "/old/deck.pdf",
                                           "description": "прошлый прогон"}}, ensure_ascii=False),
             encoding="utf-8")
-        process_file(_input(tmp_path, "lecture.mp3"), cfg, args_namespace)
+        fake_stages["calls"].clear()
+        process_file(source, cfg, args_namespace)
         assert fake_stages["slides"] == {}
         assert "synthesize:ru:0" in fake_stages["calls"]
         assert "подготовка материалов" not in capsys.readouterr().out
@@ -683,3 +688,171 @@ def test_multitrack_selection_required_before_processing(tmp_path, cfg, fake_sta
         process_file(source, cfg, args_namespace)
     assert not source.with_suffix("").exists()
     assert fake_stages["calls"] == []
+
+
+@pytest.mark.parametrize("flat", [False, True])
+def test_same_stem_stops_whole_batch_before_work(tmp_path, fake_stages, flat, capsys):
+    for name in ("a.wav", "b.mp4", "b.m4a"):
+        _input(tmp_path, name)
+    assert main([str(tmp_path), *(["--flat"] if flat else [])]) == 2
+    error = capsys.readouterr().err
+    assert "b.mp4" in error and "b.m4a" in error
+    assert not fake_stages["calls"]
+    assert not (tmp_path / "a").exists()
+
+
+@pytest.mark.parametrize("flag", ["-r", "--recursive"])
+@pytest.mark.parametrize("flat", [False, True])
+def test_recursive_batch_keeps_subdirectories_and_ignores_cache(tmp_path, fake_stages, flag, flat):
+    src = tmp_path / "src"
+    out = tmp_path / "out"
+    for folder in ("first", "second", ".absorbent/stt-tracks"):
+        directory = src / folder
+        directory.mkdir(parents=True)
+        _input(directory, "lecture.wav")
+    _input(src, "intro.wav")
+    args = [str(src), "--output-dir", str(out), *(["--flat"] if flat else [])]
+    assert main(args) == 0
+    assert sorted(p.relative_to(out).as_posix() for p in out.rglob("*.md") if ".absorbent" not in p.parts) == [
+        "intro.md" if flat else "intro/notes.md"]
+    assert main([*args, flag]) == 0
+    for folder in ("first", "second"):
+        assert (out / folder / ("lecture.md" if flat else "lecture/notes.md")).is_file()
+    assert fake_stages["calls"].count("synthesize:ru:1") == 3
+
+
+@pytest.mark.parametrize("options", [[], ["--force"], ["--slides", "lecture.pdf"]])
+def test_flat_preserves_original_slides(tmp_path, fake_stages, options, monkeypatch, minimal_config):
+    monkeypatch.chdir(tmp_path)
+    source = _input(tmp_path, "lecture.mp4")
+    deck = tmp_path / "lecture.pdf"
+    deck.write_bytes(b"presentation")
+    assert main([str(source), "--config", str(minimal_config), "--flat", *options]) == 2
+    assert deck.read_bytes() == b"presentation"
+    assert not fake_stages["calls"]
+    assert not (tmp_path / ".absorbent").exists()
+
+
+def test_single_output_dir_cannot_be_reused_by_another_recording(tmp_path, fake_stages):
+    output = tmp_path / "out"
+    args = ["--output-dir", str(output)]
+    assert main([str(_input(tmp_path, "first.wav")), *args]) == 0
+    fake_stages["calls"].clear()
+    assert main([str(_input(tmp_path, "second.wav")), *args, "--force"]) == 2
+    assert not fake_stages["calls"]
+    assert (output / "notes.md").read_text() == "# Конспект\n"
+
+
+def test_replaced_pdf_is_not_overwritten_on_rerun(tmp_path, fake_stages, cfg, args_namespace):
+    source = _input(tmp_path, "lecture.mp4")
+    args_namespace.flat = True
+    notes = process_file(source, cfg, args_namespace)
+    pdf = notes.with_suffix(".pdf")
+    pdf.write_bytes(b"slides")
+    args_namespace.force = True
+    with pytest.raises(ConfigError, match="lecture.pdf"):
+        process_file(source, cfg, args_namespace)
+    assert pdf.read_bytes() == b"slides"
+
+
+def test_edited_flat_markdown_survives_render_and_force(tmp_path, fake_stages, cfg, args_namespace):
+    source = _input(tmp_path, "lecture.mp4")
+    args_namespace.flat = True
+    notes = process_file(source, cfg, args_namespace)
+    edited = "Мой конспект\n- правка\n"
+    notes.write_text(edited)
+    fake_stages["calls"].clear()
+    process_file(source, cfg, args_namespace)
+    assert fake_stages["calls"] == ["render"]
+    assert fake_stages["render_paths"] == (notes.with_suffix(".html"), notes.with_suffix(".pdf"))
+    args_namespace.force = True
+    with pytest.raises(ConfigError, match="lecture.md"):
+        process_file(source, cfg, args_namespace)
+    assert notes.read_text() == edited
+    args_namespace.force = False
+    args_namespace.skip_render = True
+    fake_stages["calls"].clear()
+    process_file(source, cfg, args_namespace)
+    assert not fake_stages["calls"]
+    assert notes.read_text() == edited
+
+
+def test_material_limit_precedes_cloud_recognition(tmp_path, fake_stages, args_namespace,
+                                                    sample_config, monkeypatch):
+    cfg = load_config(str(sample_config))
+    args_namespace.stt = "voxtral-transcribe-2"
+    source = _input(tmp_path)
+    monkeypatch.setattr(fake_stages["module"], "prepare_slides", prepare_slides)
+    args_namespace.slides = [_input(tmp_path, name) for name in ("a.jpg", "b.jpg")]
+    args_namespace.max_material_pages = 1
+    with pytest.raises(SlidesError, match="2 превышает предел 1"):
+        process_file(source, cfg, args_namespace)
+    assert fake_stages["calls"] == []
+    args_namespace.max_material_pages = 2
+    notes = process_file(source, cfg, args_namespace)
+    assert notes.is_file()
+    assert "slides:ru:2" in fake_stages["calls"]
+
+
+@pytest.mark.parametrize("relative,content", [
+    ("notes.md", "Ручной конспект"),
+    ("images", "Здесь файл, а не каталог"),
+    (".absorbent/summary.md", "Кэш без сведений об источнике"),
+    (".absorbent/outputs.json", "{"),
+    (".absorbent/outputs.json", "[]"),
+])
+def test_unowned_results_remain_intact(tmp_path, fake_stages, relative, content):
+    source = _input(tmp_path, "talk.wav")
+    existing = tmp_path / "talk" / relative
+    existing.parent.mkdir(parents=True)
+    existing.write_text(content)
+    assert main([str(source), "--force"]) == 2
+    assert not fake_stages["calls"]
+    assert existing.read_text() == content
+
+
+@pytest.mark.parametrize("relative", ["notes.pdf", ".absorbent/outputs.json"])
+def test_output_links_never_redirect_writes(tmp_path, fake_stages, relative):
+    source = _input(tmp_path, "talk.wav")
+    link = tmp_path / "talk" / relative
+    link.parent.mkdir(parents=True)
+    original = tmp_path / "lecture.pdf"
+    original.write_bytes(b"slides")
+    link.symlink_to(original)
+    assert main([str(source), "--force"]) == 2
+    assert not fake_stages["calls"]
+    assert original.read_bytes() == b"slides"
+
+
+@pytest.mark.parametrize("journal", ["talk.wav", "talk/notes.md", "talk/images/report.jsonl"])
+def test_preflight_prevents_journal_overwriting_data(tmp_path, fake_stages, journal):
+    source = _input(tmp_path, "talk.wav")
+    assert main([str(source), "--journal", str(tmp_path / journal)]) == 2
+    assert not fake_stages["calls"]
+    assert source.read_bytes() == b"media"
+    assert not (tmp_path / "talk").exists()
+
+
+def test_recursive_batch_cannot_write_into_other_images(tmp_path, fake_stages, capsys):
+    src = tmp_path / "lectures"
+    nested = src / "talk/images"
+    nested.mkdir(parents=True)
+    _input(src, "talk.wav")
+    _input(nested, "clip.mp4")
+    assert main([str(src), "-r", "--output-dir", str(tmp_path / "out")]) == 2
+    assert "clip.mp4" in capsys.readouterr().err
+    assert not fake_stages["calls"]
+
+
+def test_last_output_cannot_serve_as_slide_for_same_run(tmp_path, fake_stages):
+    source = _input(tmp_path, "talk.wav")
+    assert main([str(source)]) == 0
+    fake_stages["calls"].clear()
+    assert main([str(source), "--slides", str(tmp_path / "talk/notes.pdf"), "--force"]) == 2
+    assert not fake_stages["calls"]
+
+
+def test_cache_directory_is_not_a_valid_result_name(tmp_path, fake_stages):
+    source = _input(tmp_path, ".absorbent.wav")
+    assert main([str(source)]) == 2
+    assert not (tmp_path / ".absorbent").exists()

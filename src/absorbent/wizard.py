@@ -39,6 +39,7 @@ from prompt_toolkit.widgets import (
 from absorbent.audio import AudioError, AudioTrack, probe_audio_tracks, select_audio_tracks
 from absorbent.cli import MEDIA_EXTENSIONS
 from absorbent.config import Config
+from absorbent.outputs import Outputs
 from absorbent.slides import MATERIAL_EXTENSIONS, SlidesError, resolve_slide_sources
 
 # Значения-пункты в списках диалогов: сами по себе они не пути.
@@ -405,8 +406,8 @@ def _choose_slides(console: Console, input_path: Path, start_dir: Path) -> list[
 
     В списке — презентации и изображения (фотографии доски). Пустая отметка
     означает «без материалов». Один кандидат с именем записи (например
-    Lecture.m4a и Lecture.pdf) отмечается заранее; молча ничего не
-    подставляется — пользователь видит отметку в диалоге.
+    Lecture.m4a и Lecture.pdf) отмечается заранее, кроме PDF прошлой обработки.
+    Пользователь видит отметку в диалоге.
     """
     candidates: list[Path] = []
     for directory in (start_dir, input_path.parent):
@@ -416,7 +417,8 @@ def _choose_slides(console: Console, input_path: Path, start_dir: Path) -> list[
             if (path.is_file() and path.suffix.lower() in MATERIAL_EXTENSIONS
                     and resolved not in candidates):
                 candidates.append(resolved)
-    preset = [str(p) for p in candidates if p.stem == input_path.stem]
+    flat = Outputs.flat(input_path, input_path.parent)
+    preset = [str(p) for p in candidates if p.stem == input_path.stem and not flat.generated_pdf(p)]
     extra: list[Path] = []
     while True:
         listed = candidates + [path for path in extra if path not in candidates]

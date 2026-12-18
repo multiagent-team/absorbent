@@ -11,6 +11,7 @@ from prompt_toolkit.widgets import Button, CheckboxList, TextArea
 
 from absorbent.audio import AudioError, AudioTrack
 from absorbent.config import load_config
+from absorbent.outputs import Outputs
 from absorbent.wizard import (
     MANUAL_PATH,
     OTHER_DIRECTORY,
@@ -189,6 +190,20 @@ class TestChooseSlides:
         console = ScriptedConsole(many=[[]])
         assert _choose_slides(console, input_path, tmp_path) == []
         assert console.questions_of("select_many")[0][4] == [str(deck)]
+
+    def test_generated_pdf_not_preselected(self, tmp_path):
+        source = _media(tmp_path, "Lecture.m4a")
+        result = Outputs.flat(source, tmp_path)
+        result.cache.mkdir(parents=True)
+        pdf = _slides(tmp_path, "Lecture.pdf")
+        result.record(None)
+        console = ScriptedConsole(many=[[]])
+        _choose_slides(console, source, tmp_path)
+        assert console.questions_of("select_many")[0][4] == []
+        pdf.write_bytes(b"new presentation")
+        console = ScriptedConsole(many=[[]])
+        _choose_slides(console, source, tmp_path)
+        assert console.questions_of("select_many")[0][4] == [str(pdf)]
 
     def test_other_directory_adds_files_to_next_listing(self, tmp_path: Path) -> None:
         input_path = _media(tmp_path)

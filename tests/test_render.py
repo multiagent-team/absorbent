@@ -260,6 +260,20 @@ class TestOutputsUpToDate:
 
 
 class TestRenderAll:
+    def test_manual_markdown_is_preserved(self, tmp_path, monkeypatch):
+        notes = tmp_path / "notes.md"
+        text = "# Лекция\n\nНачало\n- пункт\n"
+        notes.write_text(text)
+        monkeypatch.setattr(shutil, "which", _fake_which)
+
+        def convert(cmd, **kwargs):
+            Path(cmd[cmd.index("-o") + 1]).write_bytes(b"out")
+
+        monkeypatch.setattr(subprocess, "run", convert)
+        html, pdf = render_all(notes, format_markdown=False)
+        assert notes.read_text() == text
+        assert html.exists() and pdf.exists()
+
     def test_runs_html_then_pdf(self, tmp_path: Path,
                                 monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(shutil, "which", _fake_which)

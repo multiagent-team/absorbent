@@ -14,17 +14,13 @@ from absorbent.dedup import select_keyframes
 from absorbent.describe import describe_keyframes, describe_slides
 from absorbent.events import stage
 from absorbent.extract import extract_frames, has_video_stream
+from absorbent.outputs import Outputs
 from absorbent.parallel import start_in_thread
 from absorbent.render import outputs_up_to_date, render_all
 from absorbent.slides import prepare_slides
 from absorbent.summarize import run_summarize
 from absorbent.synthesize import run_synthesize
 from absorbent.transcribe import run_stt
-
-
-def _cache_dir(output_dir: Path) -> Path:
-    """Служебный каталог промежуточных результатов."""
-    return output_dir / ".absorbent"
 
 
 def _load_json(path: Path) -> list | dict:
@@ -86,7 +82,8 @@ def process_file(input_path: Path, cfg: Config, args: argparse.Namespace) -> Pat
 
     Порядок этапов: распознавание речи идёт одновременно с подготовкой кадров
     и материалов (извлечение кадров -> отбор ключевых кадров -> растеризация
-    презентаций и копирование фотографий доски), затем выжимка транскрипта ->
+    презентаций и копирование фотографий доски). При ограничении числа страниц
+    материалы готовятся до распознавания. Затем выжимка транскрипта ->
     описание кадров и материалов -> синтез Markdown -> постпроцессинг
     (таблицы, HTML, PDF). Вход без видеопотока (аудиофайл) пропускает все
     этапы кадров: остаётся транскрипт и конспект без иллюстраций, а каталогов
@@ -135,41 +132,37 @@ def process_file(input_path: Path, cfg: Config, args: argparse.Namespace) -> Pat
     track_speakers = getattr(args, "track_speakers", None)
     # Проверить выбор до создания результатов и запуска любых платных этапов.
     select_audio_tracks(probe_audio_tracks(input_path), audio_tracks, track_speakers)
+    outputs = Outputs.for_input(input_path, args)
+    edited = outputs.check(args)
+    outputs.notes.parent.mkdir(parents=True, exist_ok=True)
+    outputs.cache.mkdir(parents=True, exist_ok=True)
+    try:
+        if edited:
+            print(f"[{input_path.stem}] синтез пропущен: конспект изменён вручную")
+            if not args.skip_render:
+                render_all(outputs.notes, outputs.notes.with_suffix(".html"),
+                           outputs.notes.with_suffix(".pdf"), lang=args.output_language,
+                           format_markdown=False)
+            return outputs.notes
+        return _process(outputs, cfg, args, audio_tracks, track_speakers)
+    finally:
+        outputs.record(edited)
+
+
+def _process(outputs: Outputs, cfg: Config, args: argparse.Namespace,
+             audio_tracks: list[int] | None, track_speakers: dict[int, str] | None) -> Path:
+    input_path = outputs.source
     stem = input_path.stem
-    flat = getattr(args, "flat", False)
-    if args.output_dir:
-        output_dir = Path(args.output_dir)
-    elif flat:
-        output_dir = input_path.parent
-    else:
-        output_dir = input_path.with_name(stem)
-    if flat:
-        cache = input_path.parent / ".absorbent" / stem
-        notes_path = output_dir / f"{stem}.md"
-        transcript_path = output_dir / f"{stem}.json"
-        images_dir = output_dir / f"{stem}.images"
-        images_prefix = f"{stem}.images/"
-    else:
-        cache = _cache_dir(output_dir)
-        notes_path = output_dir / "notes.md"
-        transcript_path = cache / "transcript.json"
-        images_dir = output_dir / "images"
-        images_prefix = "images/"
-    html_path = notes_path.with_suffix(".html")
-    pdf_path = notes_path.with_suffix(".pdf")
+    notes_path, html_path, pdf_path, transcript_path = outputs.documents
+    images_dir = outputs.images
+    images_prefix = images_dir.name + "/"
+    cache = outputs.cache
     frames_dir = cache / "frames"
     keyframes_path = cache / "keyframes.json"
     descriptions_path = cache / "descriptions.json"
     slides_dir = cache / "slides"
     slide_descriptions_path = cache / "slide_descriptions.json"
     summary_path = cache / "summary.md"
-    # Конвейер заводит только каталоги результата и кэша: каталоги картинок
-    # (frames/ и images/) создают сами этапы кадров и материалов, и только
-    # тогда, когда картинки есть, поэтому аудиовход без слайдов не оставляет
-    # пустых каталогов.
-    for directory in (output_dir, cache):
-        directory.mkdir(parents=True, exist_ok=True)
-
     output_language = args.output_language
     min_scene_seconds = args.min_scene_seconds
 
@@ -181,6 +174,22 @@ def process_file(input_path: Path, cfg: Config, args: argparse.Namespace) -> Pat
     vision_provider: Provider | None = None
     vision_spec: ModelSpec | None = None
     vision_batch_size = 1
+
+    limit = getattr(args, "max_material_pages", None)
+
+    def prepare_materials() -> list[dict]:
+        with stage("prepare_slides") as status:
+            if not args.slides:
+                status.skip()
+                return []
+            print(f"[{stem}] подготовка материалов к лекции: {len(args.slides)}...")
+            return prepare_slides(args.slides, images_dir, slides_dir, args.slides_dpi,
+                                  force=args.force, max_pages=limit)
+
+    # При превышении лимита не оплачивать даже облачное распознавание речи.
+    limited = limit is not None and bool(args.slides)
+    if limited:
+        slides = prepare_materials()
 
     print(f"[{stem}] распознавание речи...")
     stt_provider, stt_spec = cfg.resolve("stt", args.stt)
@@ -211,14 +220,8 @@ def process_file(input_path: Path, cfg: Config, args: argparse.Namespace) -> Pat
         else:
             status.skip()
             keyframes = json.loads(keyframes_path.read_text(encoding="utf-8"))
-    with stage("prepare_slides") as status:
-        if args.slides:
-            print(f"[{stem}] подготовка материалов к лекции: {len(args.slides)}...")
-            slides = prepare_slides(args.slides, images_dir, slides_dir, args.slides_dpi,
-                                    force=args.force,
-                                    max_pages=getattr(args, "max_material_pages", None))
-        else:
-            status.skip()
+    if not limited:
+        slides = prepare_materials()
     if keyframes or slides:
         vision_provider, vision_spec = cfg.resolve("vision", args.vision_model)
         vision_batch_size = batch_size_for(vision_provider, vision_spec)

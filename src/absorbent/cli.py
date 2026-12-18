@@ -12,6 +12,7 @@ from pathlib import Path
 from absorbent.audio import AudioError, probe_audio_tracks
 from absorbent.config import Config, ConfigError, load_config
 from absorbent.events import Journal, JournalError
+from absorbent.outputs import check_batch
 from absorbent.slides import SlidesError, resolve_slide_sources
 from absorbent.version import version_string
 
@@ -48,6 +49,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("input", nargs="?",
                         help="путь к медиафайлу или директории с медиафайлами "
                              "(без аргументов — интерактивный мастер)")
+    parser.add_argument("-r", "--recursive", action="store_true",
+                        help="искать записи также в подкаталогах, кроме кэша .absorbent")
     parser.add_argument("--config", metavar="PATH", help="путь к YAML-конфигурации")
     parser.add_argument("--stt", metavar="NAME", help="модель распознавания речи (по умолчанию — из конфига)")
     parser.add_argument("--vision-model", metavar="NAME", help="модель описания кадров (по умолчанию — из конфига)")
@@ -118,7 +121,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output-dir",
         metavar="DIR",
-        help="каталог результата (по умолчанию: <имя_файла>/ рядом с входным файлом)",
+        help="каталог результата для файла или корневой каталог результатов для набора записей",
     )
     parser.add_argument(
         "--flat",
@@ -136,14 +139,21 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def collect_inputs(raw: str) -> list[Path]:
+def collect_inputs(raw: str, recursive: bool = False) -> list[Path]:
     """Развернуть аргумент input в список медиафайлов."""
     path = Path(raw)
     if not path.exists():
         raise ConfigError(f"входной путь не существует: {raw}")
     if path.is_file():
         return [path]
-    files = sorted(p for p in path.iterdir() if p.is_file() and p.suffix.lower() in MEDIA_EXTENSIONS)
+    files = []
+    for directory, subdirs, names in path.walk():
+        subdirs[:] = [name for name in subdirs if name != ".absorbent"] if recursive else []
+        for name in names:
+            candidate = directory / name
+            if candidate.suffix.lower() in MEDIA_EXTENSIONS and candidate.is_file():
+                files.append(candidate)
+    files.sort()
     if not files:
         raise ConfigError(f"в директории {raw} не найдено медиафайлов с расширениями "
                           + ", ".join(sorted(MEDIA_EXTENSIONS)))
@@ -197,12 +207,13 @@ def main(argv: list[str] | None = None) -> int:
             if args.max_material_pages is None:
                 args.max_material_pages = initial_args.max_material_pages
             _validate_models(cfg, args)
-        inputs = collect_inputs(args.input)
+        inputs = collect_inputs(args.input, args.recursive)
         args.track_speakers = dict(args.track_speaker)
         if len(args.track_speakers) != len(args.track_speaker):
             raise AudioError("участник одной дорожки задан несколько раз")
         args.slides = resolve_slide_sources(args.slides)
-    except (ConfigError, SlidesError, AudioError) as exc:
+        check_batch(inputs, args)
+    except (ConfigError, SlidesError, AudioError, OSError) as exc:
         print(f"ошибка: {exc}", file=sys.stderr)
         return 2
 

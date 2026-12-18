@@ -224,10 +224,12 @@ def outputs_up_to_date(notes_md: Path, out_html: Path, out_pdf: Path) -> bool:
 
 
 def render_all(notes_md: Path, out_html: Path | None = None,
-               out_pdf: Path | None = None, lang: str = "ru") -> tuple[Path, Path]:
+               out_pdf: Path | None = None, lang: str = "ru", *,
+               format_markdown: bool = True) -> tuple[Path, Path]:
     """Постпроцессинг: выровнять таблицы, собрать HTML и PDF.
 
-    Таблицы notes.md выравниваются in-place модулем [md_tables].
+    Модуль [md_tables] выравнивает таблицы в исходном файле, если format_markdown=True.
+    Для конспекта с ручными правками форматирование отключают.
     Пути HTML и PDF по умолчанию — notes.html и notes.pdf рядом с notes.md,
     как в раскладке <имя>/. Плоский режим передаёт <имя>.html и <имя>.pdf:
     относительные ссылки на картинки разрешает --resource-path по каталогу
@@ -236,7 +238,8 @@ def render_all(notes_md: Path, out_html: Path | None = None,
     версий — за вызывающей стороной (см. outputs_up_to_date).
     """
     notes_md = Path(notes_md)
-    fmt_tables(notes_md)
+    if format_markdown:
+        fmt_tables(notes_md)
     out_html = Path(out_html) if out_html is not None else notes_md.with_name("notes.html")
     out_pdf = Path(out_pdf) if out_pdf is not None else notes_md.with_name("notes.pdf")
     render_html(notes_md, out_html, lang=lang)
