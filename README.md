@@ -80,7 +80,9 @@ docker run --rm -e DEEPSEEK_API_KEY -v "$PWD:/data" \
 Для [рекурсивной обработки и защиты от перезаписи](USAGE.md#несколько-записей)
 запускайте программу [из исходников](USAGE.md#запуск-из-исходников).
 
-[Руководство по запуску и настройке](USAGE.md) · [Сравнение моделей распознавания речи](STT_COMPARISON.md) · [Первая презентация](project-proposal/slides/slides.pdf)
+[Руководство по запуску и настройке](USAGE.md) · [Сравнение моделей распознавания речи](STT_COMPARISON.md)
+
+[Первая презентация](project-proposal/slides/slides.pdf) · [Итоговая презентация](final-defense/slides/slides.pdf)
 
 ## Команда
 
