@@ -99,6 +99,7 @@ def process_file(input_path: Path, cfg: Config, args: argparse.Namespace) -> Pat
     конца распознавания; локальная модель этого не делает — её веса поднимаются
     на карте, занятой whisper (`_may_describe_slides_early`).
 
+    Без ключевых кадров выжимка не нужна, даже если к записи приложен PDF.
     Описание кадров опирается на речь: каждый кадр получает выжимку всей
     лекции (отдельный вызов LLM, этап `summarize`) и окно транскрипта ±60
     секунд вокруг своего таймкода.
@@ -247,7 +248,7 @@ def _process(outputs: Outputs, cfg: Config, args: argparse.Namespace,
 
     summary = ""
     with stage("summarize") as status:
-        if transcript:
+        if keyframes and transcript:
             print(f"[{stem}] выжимка транскрипта...")
             llm_provider, llm_spec = cfg.resolve("llm", args.llm_model)
             summary = run_summarize(llm_spec, llm_provider, transcript, output_language,
@@ -255,7 +256,8 @@ def _process(outputs: Outputs, cfg: Config, args: argparse.Namespace,
                                     force=args.force)
         else:
             status.skip()
-            print(f"[{stem}] выжимка транскрипта не нужна: транскрипт пуст")
+            reason = "нет ключевых кадров" if not keyframes else "транскрипт пуст"
+            print(f"[{stem}] выжимка транскрипта не нужна: {reason}")
 
     with stage("describe_keyframes") as status:
         if keyframes:

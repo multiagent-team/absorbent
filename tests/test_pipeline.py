@@ -376,8 +376,7 @@ class TestFlatMode:
         assert "extract" not in fake_stages["calls"]
         assert not any(c.startswith("select") for c in fake_stages["calls"])
         assert not any(c.startswith("describe") for c in fake_stages["calls"])
-        assert fake_stages["calls"] == ["thread", "stt:auto", "summarize:ru",
-                                        "synthesize:ru:0", "render"]
+        assert fake_stages["calls"] == ["thread", "stt:auto", "synthesize:ru:0", "render"]
         assert "кадров нет (аудио без видеопотока)" in capsys.readouterr().out
         assert notes.exists()
 
@@ -447,7 +446,7 @@ class TestSlides:
         process_file(_input(tmp_path, "lecture.mp3"), cfg, args_namespace)
         out_dir = tmp_path / "lecture"
         assert fake_stages["calls"] == ["thread", "stt:auto", "slides", "slides:ru:1",
-                                        "summarize:ru", "synthesize:ru:0", "render"]
+                                        "synthesize:ru:0", "render"]
         assert (out_dir / "images" / "slide_001.png").exists()
         assert not (out_dir / ".absorbent" / "frames").exists()
 
@@ -482,7 +481,7 @@ class TestSlides:
 
 
 def test_journal_audio_stage_boundaries(tmp_path: Path, cfg, fake_stages: dict, args_namespace) -> None:
-    """Аудиовход: каждый этап закрывается, распознавание речи идёт до выжимки.
+    """При обработке аудио каждый этап закрывается, программа пропускает выжимку.
 
     Поток распознавания подменён синхронным (см. фикстуру), поэтому порядок
     событий детерминирован; настоящее перекрытие этапов проверяет
@@ -502,7 +501,7 @@ def test_journal_audio_stage_boundaries(tmp_path: Path, cfg, fake_stages: dict, 
         "describe_keyframes", "describe_slides", "synthesize", "render"]
     assert {row["stage"]: row["status"] for row in ends} == {
         "stt": "ok", "extract_frames": "skipped", "select_keyframes": "skipped",
-        "prepare_slides": "skipped", "summarize": "ok", "describe_keyframes": "skipped",
+        "prepare_slides": "skipped", "summarize": "skipped", "describe_keyframes": "skipped",
         "describe_slides": "skipped", "synthesize": "ok", "render": "ok"}
 
 
