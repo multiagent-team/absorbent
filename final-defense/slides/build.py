@@ -158,7 +158,7 @@ def cover(d):
 def problem(d):
     d.page(
         "Introduction to Agents    /    Lecture 04, part 2    /    22 September 2026",
-        "Which classifier won, and by how much?",
+        "Which scores did the lecturer leave on screen?",
         "A. Algazinov, M. Laing & P. Laban (2025)   ·   Quote translated from Russian",
     )
     d.text(
@@ -346,8 +346,14 @@ def paired(d):
         d.image(filename, 230, y + (18 if y == 168 else 9), 673)
     for x in (570, 822):
         d.highlight(x, 370, 48, 34)
-    d.text(44, 464, "ModCon vs GPT-3.5 Turbo:", 18, bold=True)
-    d.text(302, 464, "91.7% − 75.0% = 16.7 percentage points in accuracy", 20, TEAL, True)
+    d.text(
+        44,
+        464,
+        "The notes kept 4 of 12 rows. All 16 values in those rows matched the original.",
+        19,
+        TEAL,
+        True,
+    )
 
 
 def completeness(d):
@@ -491,7 +497,7 @@ def sampling(d):
             "Faithfulness",
             "Notes to lecture",
             [
-                "Use early versions of the notes. Exclude\nheadings, code, tables, figures and formulas.",
+                "Use prose from the notes for lectures 02–04.\nSkip headings, code, tables and figures.",
                 "Split eligible lines into groups. Take the first\nclaim from the middle line of each group.",
                 "Select 10 claims per lecture before checking\nany of them against slides, frames or speech.",
             ],
@@ -579,43 +585,44 @@ def frames(d):
 
 def trace(d):
     d.page(
-        "Appendix    /    Runtime and usage",
-        "How many tokens did the MATE table add?",
-        "Stage logs  ·  DeepSeek Flash via the official API  ·  Local transcription excluded from token counts",
+        "API cost estimate    /    MATE experiment, slide 06",
+        "Five minutes of audio: what did the API cost?",
+        "Absorbent 0.5.0  ·  18 Dec 2026  ·  DeepSeek Flash off-peak rates  ·  Bank of Russia: 83.2852 RUB per USD",
     )
     d.text(
         44,
-        145,
-        "Same five-minute clip as slide 06. Add the last two rows for the run with the PDF.",
+        144,
+        "Same audio in both runs. Each row covers all DeepSeek calls for one set of notes.",
         18,
         SLATE,
     )
-    for x, label in [(44, "Model calls"), (507, "Input tokens"), (712, "Output tokens")]:
-        d.tag(x, 197, label)
-    for i, (name, inp, out) in enumerate(
+    for x, label in [
+        (60, "Input"),
+        (352, "Input tokens"),
+        (521, "Output tokens"),
+        (717, "Est. API cost"),
+    ]:
+        d.tag(x, 202, label)
+    for i, (name, hit, miss, output) in enumerate(
         [
-            ("Audio only: summary + notes", 4684, 3386),
-            ("Audio + PDF: summary + notes", 5175, 3647),
-            ("Audio + PDF: page description", 1080, 1625),
+            ("Audio only", 640, 4044, 3386),
+            ("Audio + one PDF page", 4352, 1903, 5272),
         ]
     ):
-        y = 218 + i * 56
-        d.box(44, y, 872, 52, WHITE, 4)
-        d.text(60, y + 33, name, 17, bold=True)
-        d.text(507, y + 33, f"{inp:,}", 18)
-        d.text(712, y + 33, f"{out:,}", 18)
+        cost = (hit * 0.003 + miss * 0.15 + output * 0.60) / 1_000_000
+        y = 221 + i * 70
+        d.box(44, y, 872, 62, WHITE, 4)
+        d.text(60, y + 38, name, 18, bold=True)
+        d.text(352, y + 38, f"{hit + miss:,}", 18)
+        d.text(521, y + 38, f"{output:,}", 18)
+        d.text(717, y + 38, f"${cost:.5f} / {cost * 83.2852:.2f} RUB", 16, TEAL, True, width=195)
     d.text(
-        44,
-        423,
-        "The PDF run used 1,571 more input tokens and 1,886 more output tokens.",
-        19,
-        TEAL,
-        True,
+        44, 403, "Adding the table cost about 7 kopecks more in this comparison.", 22, TEAL, True
     )
     d.text(
         44,
-        459,
-        "The single page took 8.2 s to describe while Whisper ran. Slide 04 used a different recording.",
+        441,
+        "The estimate includes cached input at a lower rate. It excludes local transcription and hosting.\nOne pair of runs does not establish a typical price per page.",
         16,
         SLATE,
     )
